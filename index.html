@@ -1,0 +1,888 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Simple .TAP Viewer — Fast 2D + 3D</title>
+  <style>
+    :root {
+      --bg: #0f1220; /* dark indigo */
+      --panel: #161a2a;
+      --accent: #6ee7ff;
+      --accent2: #a78bfa;
+      --text: #e8e8f3;
+      --muted: #9aa2c3;
+      --travel: #888b9e;
+      --cut: #7ee787;
+      --rapid: #f2cc60;
+      --grid: #26304a;
+      --axis-x: #ef4444;
+      --axis-y: #22c55e;
+      --axis-z: #60a5fa;
+      --border: #1f2437;
+      --hint: #12162a;
+    }
+    [data-theme="light"]{
+      --bg: #f6f7fb;
+      --panel: #ffffff;
+      --text: #101223;
+      --muted: #58607b;
+      --travel: #9097ad;
+      --cut: #0f8f4b;
+      --rapid: #9d7700;
+      --grid: #e8ecf6;
+      --axis-x: #e11d48;
+      --axis-y: #16a34a;
+      --axis-z: #2563eb;
+      --border: #dbe1f0;
+      --hint: #eef2ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+    }
+    header, footer {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      z-index: 5;
+    }
+    footer { border-top: 1px solid var(--border); border-bottom: none; }
+
+    .btn {
+      background: linear-gradient(180deg, color-mix(in oklab, var(--panel), #000 8%), color-mix(in oklab, var(--panel), #000 16%));
+      color: var(--text);
+      border: 1px solid color-mix(in oklab, var(--border), #000 10%);
+      padding: 8px 12px;
+      border-radius: 12px;
+      cursor: pointer;
+      font-weight: 600;
+      user-select: none;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn:hover { filter: brightness(1.05); }
+    .toggle { display:inline-flex; gap:6px; align-items:center; cursor:pointer; }
+
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .grow { flex: 1; }
+    .hide { display:none !important; }
+
+    #viewport {
+      position: relative;
+      width: 100%;
+      height: calc(100vh - 168px);
+      background: radial-gradient(ellipse at center, color-mix(in oklab, var(--bg), #000 0%) 0%, color-mix(in oklab, var(--bg), #000 8%) 100%);
+      overflow: hidden;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 10px 12px;
+    }
+    .stats { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; color: var(--muted); }
+    .kbd { padding: 2px 6px; border: 1px solid color-mix(in oklab, var(--border), #000 10%); border-radius: 6px; background: var(--hint); font-family: ui-monospace, monospace; }
+
+    .legend { display: flex; gap: 12px; align-items: center; }
+    .legend .swatch { width: 12px; height: 12px; border-radius: 4px; display: inline-block; margin-right: 6px; }
+
+    #zLegend {
+      height: 10px; border-radius: 6px; margin-top: 8px; border: 1px solid var(--border);
+      background: linear-gradient(90deg, hsl(200 80% 65%), hsl(300 80% 65%));
+    }
+    details summary {
+      cursor: pointer; list-style: none; font-weight: 700; user-select:none;
+    }
+    details summary::-webkit-details-marker { display:none; }
+    .tabs { display:flex; gap:8px; }
+    .tab { padding:6px 10px; border-radius:10px; border:1px solid var(--border); cursor:pointer; }
+    .tab.active { background: var(--hint); }
+
+    .tooltip {
+      position:absolute; pointer-events:none; transform:translate(8px, -8px);
+      background: var(--panel); border:1px solid var(--border); border-radius:10px; padding:8px 10px;
+      font-family: ui-monospace, monospace; font-size:12px; color:var(--text); white-space:nowrap;
+      box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+    }
+  </style>
+  <!-- 3D (beta) -->
+  <script src="https://unpkg.com/three@0.161.0/build/three.min.js"></script>
+  <script src="https://unpkg.com/three@0.161.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body data-theme="dark">
+  <header>
+    <div class="row">
+      <input id="file" type="file" accept=".tap,.nc,.gcode,.txt" class="btn" />
+      <button id="fit" class="btn" disabled>Fit</button>
+      <button id="reset" class="btn" disabled>Reset View</button>
+      <button id="play" class="btn" disabled>▶ Play</button>
+      <button id="restart" class="btn" disabled>⟲ Restart</button>
+      <button id="exportPng" class="btn" disabled>Export PNG</button>
+      <label class="row" style="gap:6px; align-items:center;">
+        Speed
+        <input id="speed" type="range" min="0.1" max="1000" step="0.1" value="1" />
+        <span id="speedVal">1.0x</span>
+      </label>
+      <label class="toggle">
+        <input id="showTravel" type="checkbox" checked /> Show rapids (G0)
+      </label>
+      <label class="toggle">
+        <input id="colorByZ" type="checkbox" checked/> Color by Z
+      </label>
+      <label class="toggle" title="Light/Dark">
+        <input id="themeToggle" type="checkbox" /> Light
+      </label>
+    </div>
+    <div class="grow"></div>
+    <div class="legend">
+      <span class="swatch" style="background: var(--axis-x);"></span>X
+      <span class="swatch" style="background: var(--axis-y);"></span>Y
+      <span class="swatch" style="background: var(--axis-z);"></span>Z
+      <span class="swatch" style="background: var(--cut);"></span>Cut (G1)
+      <span class="swatch" style="background: var(--rapid);"></span>Rapid (G0)
+    </div>
+  </header>
+
+  <main style="display:grid; grid-template-columns: 1fr 360px; gap: 12px; padding: 12px;">
+    <section id="viewport" class="panel">
+      <div class="tabs" style="position:absolute; top:10px; left:10px; z-index:4;">
+        <div id="tab2d" class="tab active">2D</div>
+        <div id="tab3d" class="tab">3D (beta)</div>
+      </div>
+      <canvas id="canvas" aria-label="2D Toolpath"></canvas>
+      <div id="threeWrap" class="hide" style="position:absolute; inset:0;">
+        <canvas id="threeCanvas"></canvas>
+      </div>
+      <div id="tooltip" class="tooltip" style="display:none;"></div>
+      <div id="hint" style="position:absolute;left:12px;bottom:12px;color:var(--muted);font-size:13px;background:var(--hint);padding:6px 8px;border-radius:10px;border:1px solid var(--border);">
+        Drag = pan • Wheel/Pinch = zoom • <span class="kbd">F</span> = Fit • <span class="kbd">Space</span> = Play/Pause
+      </div>
+    </section>
+
+    <aside class="panel">
+      <details open>
+        <summary>File & Stats</summary>
+        <div class="stats" id="stats" style="margin-top:8px;">No file loaded.</div>
+        <div style="margin-top:10px;">
+          <div class="row" style="justify-content:space-between; align-items:center;">
+            <div class="stats">Z legend</div>
+            <div class="stats" id="zRange">—</div>
+          </div>
+          <div id="zLegend"></div>
+        </div>
+      </details>
+      <hr style="border-color:var(--border); margin:12px 0;"/>
+      <details open>
+        <summary>Tips</summary>
+        <ul style="margin:8px 0 0 18px; color: var(--muted); line-height: 1.5;">
+          <li>Works with typical G-code: G0/G1 and X/Y/Z/F words. (.tap/.nc/.gcode)</li>
+          <li>Top-down XY view. Use “Color by Z” to see height variation.</li>
+          <li>For huge files, use Fit then Play. 3D view is beta and may be slower.</li>
+        </ul>
+      </details>
+    </aside>
+  </main>
+
+  <footer>
+    <div class="stats" id="status">Ready.</div>
+  </footer>
+
+<script>
+(function(){
+  // ---- Elements
+  const fileInput = document.getElementById('file');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { alpha:false, desynchronized:true });
+  const statsEl = document.getElementById('stats');
+  const statusEl = document.getElementById('status');
+  const fitBtn = document.getElementById('fit');
+  const resetBtn = document.getElementById('reset');
+  const playBtn = document.getElementById('play');
+  const restartBtn = document.getElementById('restart');
+  const exportBtn = document.getElementById('exportPng');
+  const speedEl = document.getElementById('speed');
+  const speedValEl = document.getElementById('speedVal');
+  const showTravelEl = document.getElementById('showTravel');
+  const colorByZEl = document.getElementById('colorByZ');
+  const themeToggle = document.getElementById('themeToggle');
+  const zRangeEl = document.getElementById('zRange');
+  const zLegendEl = document.getElementById('zLegend');
+  const tooltip = document.getElementById('tooltip');
+  const viewport = document.getElementById('viewport');
+
+  // Tabs 2D/3D
+  const tab2d = document.getElementById('tab2d');
+  const tab3d = document.getElementById('tab3d');
+  const threeWrap = document.getElementById('threeWrap');
+  const threeCanvas = document.getElementById('threeCanvas');
+
+  // ---- Data
+  let segments = []; // {x1,y1,z1,x2,y2,z2, rapid:boolean, len:number}
+  let bbox = {minX:0,maxX:0,minY:0,maxY:0,minZ:0,maxZ:0};
+  let hasData = false;
+
+  // View transform (2D)
+  let zoom = 1; // px per mm
+  let offsetX = 0; // pan px
+  let offsetY = 0;
+  let isPanning = false;
+  let panStart = {x:0,y:0, ox:0, oy:0};
+
+  // Animation
+  let anim = { playing:false, t:0, speed:1, total:0, timeline:[] };
+
+  // Offscreen cache for static drawing
+  let cache = {
+    canvas: null,
+    ctx: null,
+    scaleKey: null,
+    showTravel: true,
+    colorByZ: true,
+    valid: false
+  };
+
+  // 3D scene
+  let three = {
+    scene: null, camera: null, renderer: null, controls: null, lines: null, ready:false
+  };
+
+  // Draw scheduling
+  let needsDraw = true;
+  function requestDraw(){ needsDraw = true; }
+
+  // ---- Setup
+  function resize() {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(200, rect.width);
+    const h = Math.max(200, rect.height);
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+
+    // ThreeJS
+    if (three.renderer){
+      three.renderer.setPixelRatio(dpr);
+      three.renderer.setSize(rect.width, rect.height, false);
+      three.camera.aspect = rect.width / rect.height;
+      three.camera.updateProjectionMatrix();
+    }
+
+    invalidateCache(); // size-dependent
+    requestDraw();
+  }
+  window.addEventListener('resize', resize);
+
+  // ---- Parsing
+  function parseGcode(text){
+    segments = [];
+    bbox = {minX:Infinity,maxX:-Infinity,minY:Infinity,maxY:-Infinity,minZ:Infinity,maxZ:-Infinity};
+
+    let x=0, y=0, z=0; // current pos
+    let mode = 'G0'; // last motion mode (G0 or G1)
+    const lines = text.split(/\r?\n/);
+
+    const number = v => v !== undefined ? parseFloat(v) : undefined;
+
+    for (let raw of lines){
+      const line0 = raw.trim()
+        .replace(/\((?:[^)]*)\)/g,'') // remove (comments)
+        .replace(/;.*$/,'') // remove ; comments
+        .toUpperCase();
+      if (!line0) continue;
+
+      // Extract words
+      const words = line0.match(/[A-Z][+-]?[0-9]*\.?[0-9]*/g) || [];
+      if (words.length === 0) continue;
+
+      let nx, ny, nz, movedXY=false, changedZ=false;
+      for (const w of words){
+        const code = w[0];
+        const val = w.slice(1);
+        if (code === 'G'){
+          if (val === '0' || val === '00') mode = 'G0';
+          else if (val === '1' || val === '01') mode = 'G1';
+        } else if (code === 'X') { nx = number(val); movedXY = true; }
+          else if (code === 'Y') { ny = number(val); movedXY = true; }
+          else if (code === 'Z') { nz = number(val); changedZ = true; }
+      }
+
+      if (nx === undefined) nx = x;
+      if (ny === undefined) ny = y;
+      if (nz === undefined) nz = z;
+
+      if (movedXY || changedZ){
+        const x1=x,y1=y,z1=z,x2=nx,y2=ny,z2=nz;
+        if (x1!==x2 || y1!==y2 || z1!==z2){
+          const dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
+          const len = Math.hypot(dx, dy, dz);
+          const seg = {x1,y1,z1,x2,y2,z2, rapid:(mode==='G0'), len};
+          segments.push(seg);
+          bbox.minX = Math.min(bbox.minX, x1, x2);
+          bbox.maxX = Math.max(bbox.maxX, x1, x2);
+          bbox.minY = Math.min(bbox.minY, y1, y2);
+          bbox.maxY = Math.max(bbox.maxY, y1, y2);
+          bbox.minZ = Math.min(bbox.minZ, z1, z2);
+          bbox.maxZ = Math.max(bbox.maxZ, z1, z2);
+        }
+        x = nx; y = ny; z = nz;
+      }
+    }
+
+    // build timeline lengths
+    anim.timeline = [];
+    anim.total = 0;
+    for (const s of segments){
+      anim.total += s.len;
+      anim.timeline.push(anim.total);
+    }
+
+    hasData = segments.length > 0;
+    updateZLegend();
+  }
+
+  // ---- Utils
+  function mmToScreen(x, y){
+    return [ (x * zoom) + offsetX + canvas.clientWidth/2, (-y * zoom) + offsetY + canvas.clientHeight/2 ];
+  }
+  function screenToMM(px, py){
+    return {
+      x: (px - canvas.clientWidth/2 - offsetX)/zoom,
+      y: -(py - canvas.clientHeight/2 - offsetY)/zoom
+    };
+  }
+
+  function drawGrid(){
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    // grid spacing scales with zoom
+    const base = 10; // 10mm major grid
+    const step = base * zoom;
+    const minPx = 32;
+    let major = step;
+    let unit = base;
+    while (major < minPx) { major *= 2; unit *= 2; }
+
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--grid');
+    ctx.lineWidth = 1;
+
+    const cx = offsetX + w/2;
+    const cy = offsetY + h/2;
+
+    // vertical
+    let x = cx % major;
+    for (; x < w; x += major) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    // horizontal
+    let y = cy % major;
+    for (; y < h; y += major) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+
+    // axes
+    const [ax0, ay0] = mmToScreen(0,0);
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--axis-x');
+    ctx.beginPath(); ctx.moveTo(0, ay0); ctx.lineTo(w, ay0); ctx.stroke();
+    ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--axis-y');
+    ctx.beginPath(); ctx.moveTo(ax0, 0); ctx.lineTo(ax0, h); ctx.stroke();
+  }
+
+  function zToColor(z){
+    const min = bbox.minZ, max = bbox.maxZ;
+    if (!isFinite(min) || !isFinite(max) || min===max) return getComputedStyle(document.documentElement).getPropertyValue('--cut');
+    const t = (z - min) / (max - min);
+    const hue = 200 + 100 * Math.max(0, Math.min(1, t));
+    return `hsl(${hue} 80% 65%)`;
+  }
+
+  function fitView(paddingPx=40){
+    if (!hasData) return;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const spanX = bbox.maxX - bbox.minX || 1;
+    const spanY = bbox.maxY - bbox.minY || 1;
+    const scaleX = (w - paddingPx*2) / spanX;
+    const scaleY = (h - paddingPx*2) / spanY;
+    zoom = Math.max(0.1, Math.min(scaleX, scaleY));
+    const centerX = (bbox.minX + bbox.maxX) / 2;
+    const centerY = (bbox.minY + bbox.maxY) / 2;
+    offsetX = -centerX * zoom;
+    offsetY =  centerY * zoom;
+    invalidateCache(); requestDraw();
+  }
+  function resetView(){
+    zoom = 1; offsetX = 0; offsetY = 0; invalidateCache(); requestDraw();
+  }
+
+  function updateStats(filename){
+    const fmt = (n) => (isFinite(n)? n.toFixed(3): '—');
+    const count = segments.length;
+    const lenTotal = anim.total;
+    statsEl.innerHTML = `
+      <div><strong>File:</strong> ${filename || '—'}</div>
+      <div><strong>Segments:</strong> ${count.toLocaleString()}</div>
+      <div><strong>Length (mm):</strong> ${fmt(lenTotal)}</div>
+      <div><strong>Min XYZ:</strong> (${fmt(bbox.minX)}, ${fmt(bbox.minY)}, ${fmt(bbox.minZ)})</div>
+      <div><strong>Max XYZ:</strong> (${fmt(bbox.maxX)}, ${fmt(bbox.maxY)}, ${fmt(bbox.maxZ)})</div>
+    `;
+    zRangeEl.textContent = `${fmt(bbox.minZ)} … ${fmt(bbox.maxZ)} mm`;
+  }
+
+  function setPlaying(p){
+    anim.playing = p;
+    playBtn.textContent = p ? '⏸ Pause' : '▶ Play';
+    if (p) lastTime = 0; // restart delta clock
+    requestDraw();
+  }
+
+  let lastTime = 0;
+  function tick(ts){
+    if (anim.playing){
+      if (!lastTime) lastTime = ts;
+      const dt = (ts - lastTime) / 1000; // s
+      lastTime = ts;
+      anim.t += dt * 100 * anim.speed; // 100 mm/s at 1x
+      if (anim.t >= anim.total){ anim.t = anim.total; setPlaying(false); }
+      // while playing, we draw every frame
+      needsDraw = true;
+    }
+
+    if (needsDraw) {
+      // draw 2D or 3D based on tab
+      if (!threeWrap.classList.contains('hide')) {
+        render3D();
+      } else {
+        draw();
+      }
+      needsDraw = false;
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  // ---- Cache logic
+  function zoomBucket(z){ // quantize zoom so we don’t thrash cache
+    // buckets at ~ 1.0, 1.5, 2.25, ... (1.5^n)
+    const base = 1.5;
+    let bucket = 1;
+    while (bucket < z) bucket *= base;
+    return bucket.toFixed(3);
+  }
+  function invalidateCache(){ cache.valid = false; }
+  function ensureCache(){
+    if (!hasData) return;
+    const key = `${zoomBucket(zoom)}|${showTravelEl.checked}|${colorByZEl.checked}`;
+    if (cache.valid && cache.scaleKey === key) return;
+
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!cache.canvas){
+      cache.canvas = document.createElement('canvas');
+      cache.ctx = cache.canvas.getContext('2d', { alpha:true });
+    }
+    cache.canvas.width = w;
+    cache.canvas.height = h;
+
+    // render all static segments to cache at current zoom and pan
+    const cctx = cache.ctx;
+    cctx.clearRect(0,0,w,h);
+
+    // Decide world bounds of viewport for culling
+    const worldMin = screenToMM(0, h);
+    const worldMax = screenToMM(w, 0);
+
+    const showTravel = showTravelEl.checked;
+    const colorByZ = colorByZEl.checked;
+
+    cctx.lineWidth = 2;
+    cctx.lineCap = 'round';
+
+    // Draw with viewport culling to keep cache build fast on huge files
+    for (let i=0;i<segments.length;i++){
+      const s = segments[i];
+
+      // quick reject by XY bounding box
+      const minX = Math.min(s.x1, s.x2), maxX = Math.max(s.x1, s.x2);
+      const minY = Math.min(s.y1, s.y2), maxY = Math.max(s.y1, s.y2);
+      if (maxX < worldMin.x || minX > worldMax.x || maxY < worldMin.y || minY > worldMax.y) continue;
+
+      if (!showTravel && s.rapid) continue;
+
+      const [x1,y1] = mmToScreen(s.x1, s.y1);
+      const [x2,y2] = mmToScreen(s.x2, s.y2);
+
+      if (s.rapid){
+        cctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--rapid');
+        cctx.setLineDash([6,6]);
+      } else {
+        cctx.strokeStyle = colorByZ ? zToColor(s.z2) : getComputedStyle(document.documentElement).getPropertyValue('--cut');
+        cctx.setLineDash([]);
+      }
+      cctx.beginPath();
+      cctx.moveTo(x1,y1);
+      cctx.lineTo(x2,y2);
+      cctx.stroke();
+    }
+
+    cache.scaleKey = key;
+    cache.showTravel = showTravel;
+    cache.colorByZ = colorByZ;
+    cache.valid = true;
+  }
+
+  // ---- 2D draw
+  function draw(){
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    ctx.clearRect(0,0,w,h);
+
+    // grid first
+    drawGrid();
+
+    if (!hasData) return;
+
+    // Use cache when not animating; while animating draw dynamic tip on top
+    if (!anim.playing) {
+      ensureCache();
+      if (cache.valid) ctx.drawImage(cache.canvas, 0, 0);
+    } else {
+      // While playing, render only up to anim.t with culling
+      const showTravel = showTravelEl.checked;
+      const colorByZ = colorByZEl.checked;
+
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+
+      let acc = 0;
+      const worldMin = screenToMM(0, h);
+      const worldMax = screenToMM(w, 0);
+
+      for (let i=0;i<segments.length;i++){
+        const s = segments[i];
+        const len = s.len;
+        if (acc > anim.t) break;
+        const rem = anim.t - acc;
+        const frac = Math.max(0, Math.min(1, rem / len));
+
+        // cull
+        const minX = Math.min(s.x1, s.x2), maxX = Math.max(s.x1, s.x2);
+        const minY = Math.min(s.y1, s.y2), maxY = Math.max(s.y1, s.y2);
+        if (maxX < worldMin.x || minX > worldMax.x || maxY < worldMin.y || minY > worldMax.y) { acc += len; continue; }
+
+        if (!showTravel && s.rapid) { acc += len; continue; }
+
+        const [x1,y1] = mmToScreen(s.x1, s.y1);
+        const [x2,y2] = mmToScreen(s.x1 + (s.x2 - s.x1)*frac, s.y1 + (s.y2 - s.y1)*frac);
+
+        if (s.rapid){
+          ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue('--rapid');
+          ctx.setLineDash([6,6]);
+        } else {
+          ctx.strokeStyle = colorByZ ? zToColor(s.z2) : getComputedStyle(document.documentElement).getPropertyValue('--cut');
+          ctx.setLineDash([]);
+        }
+
+        ctx.beginPath();
+        ctx.moveTo(x1,y1);
+        ctx.lineTo(x2,y2);
+        ctx.stroke();
+
+        acc += len;
+      }
+    }
+
+    // bounding box
+    const [bx1,by1] = mmToScreen(bbox.minX, bbox.minY);
+    const [bx2,by2] = mmToScreen(bbox.maxX, bbox.maxY);
+    ctx.strokeStyle = 'rgba(174,179,210,0.25)';
+    ctx.setLineDash([4,6]);
+    ctx.strokeRect(Math.min(bx1,bx2), Math.min(by1,by2), Math.abs(bx2-bx1), Math.abs(by2-by1));
+    ctx.setLineDash([]);
+  }
+
+  // ---- Event wiring
+  fileInput.addEventListener('change', async (e)=>{
+    const f = e.target.files[0];
+    if (!f) return;
+    const text = await f.text();
+    statusEl.textContent = 'Parsing…';
+    parseGcode(text);
+    hasData ? statusEl.textContent = 'Loaded.' : statusEl.textContent = 'No toolpath found.';
+    updateStats(f.name);
+    enableControls();
+    fitView();
+    build3D(); // prepare 3D if tab used
+  });
+
+  function enableControls() {
+    const v = !!hasData;
+    [fitBtn, resetBtn, playBtn, restartBtn, exportBtn].forEach(b=> b.disabled = !v);
+  }
+
+  canvas.addEventListener('mousedown', (e)=>{
+    isPanning = true; panStart.x = e.clientX; panStart.y = e.clientY; panStart.ox = offsetX; panStart.oy = offsetY;
+  });
+  window.addEventListener('mouseup', ()=>{ isPanning = false; });
+  window.addEventListener('mousemove', (e)=>{
+    if (!isPanning) return;
+    const dx = e.clientX - panStart.x;
+    const dy = e.clientY - panStart.y;
+    offsetX = panStart.ox + dx;
+    offsetY = panStart.oy + dy;
+    invalidateCache();
+    requestDraw();
+  });
+
+  // Pointer + pinch zoom
+  let activeTouches = new Map();
+  viewport.addEventListener('pointerdown', (e)=>{ viewport.setPointerCapture(e.pointerId); activeTouches.set(e.pointerId, {x:e.clientX,y:e.clientY}); isPanning = true; panStart = {x:e.clientX,y:e.clientY, ox:offsetX, oy:offsetY}; });
+  viewport.addEventListener('pointerup', (e)=>{ activeTouches.delete(e.pointerId); if (activeTouches.size===0) isPanning = false; });
+  viewport.addEventListener('pointermove', (e)=>{
+    if (!activeTouches.has(e.pointerId)) return;
+    activeTouches.set(e.pointerId, {x:e.clientX,y:e.clientY});
+    if (activeTouches.size === 1 && isPanning){
+      const t = activeTouches.values().next().value;
+      const dx = t.x - panStart.x, dy = t.y - panStart.y;
+      offsetX = panStart.ox + dx;
+      offsetY = panStart.oy + dy;
+      invalidateCache(); requestDraw();
+    } else if (activeTouches.size === 2){
+      const arr = Array.from(activeTouches.values());
+      const d = (a,b)=> Math.hypot(a.x-b.x, a.y-b.y);
+      const [a,b] = arr;
+      if (!viewport._pinch){ viewport._pinch = {start:a, start2:b, dist: d(a,b), zoom0: zoom}; }
+      const dist = d(a,b);
+      const factor = dist / viewport._pinch.dist;
+      const rect = canvas.getBoundingClientRect();
+      const cx = (a.x + b.x)/2 - rect.left;
+      const cy = (a.y + b.y)/2 - rect.top;
+      zoomAt(cx, cy, factor * viewport._pinch.zoom0 / zoom);
+      requestDraw();
+    }
+  });
+  viewport.addEventListener('pointercancel', ()=>{ activeTouches.clear(); isPanning = false; viewport._pinch = null; });
+  window.addEventListener('pointerup', ()=>{ viewport._pinch = null; });
+
+  function zoomAt(mouseX, mouseY, factor){
+    const wBefore = screenToMM(mouseX, mouseY);
+    const newZoom = Math.min(50, Math.max(0.05, zoom * factor));
+    zoom = newZoom;
+    const wAfter = screenToMM(mouseX, mouseY);
+    offsetX += (wAfter.x - wBefore.x) * zoom;
+    offsetY -= (wAfter.y - wBefore.y) * zoom;
+    invalidateCache();
+  }
+
+  canvas.addEventListener('wheel', (e)=>{
+    e.preventDefault();
+    const mouseX = e.clientX - canvas.getBoundingClientRect().left;
+    const mouseY = e.clientY - canvas.getBoundingClientRect().top;
+    const factor = Math.exp(-e.deltaY * 0.001);
+    zoomAt(mouseX, mouseY, factor);
+    requestDraw();
+  }, { passive:false });
+
+  fitBtn.addEventListener('click', ()=> { fitView(); });
+  resetBtn.addEventListener('click', ()=> resetView());
+  playBtn.addEventListener('click', ()=> setPlaying(!anim.playing));
+  restartBtn.addEventListener('click', () => { if (!hasData) return; anim.t = 0; setPlaying(false); requestDraw(); });
+
+  exportBtn.addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.download = 'toolpath.png';
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  });
+
+  speedEl.addEventListener('input', ()=>{
+    anim.speed = parseFloat(speedEl.value) || 1;
+    speedValEl.textContent = `${anim.speed.toFixed(1)}x`;
+  });
+
+  showTravelEl.addEventListener('change', ()=>{ invalidateCache(); requestDraw(); });
+  colorByZEl.addEventListener('change', ()=>{ invalidateCache(); requestDraw(); });
+
+  window.addEventListener('keydown', (e)=>{
+    if (e.code === 'Space'){ e.preventDefault(); if (!playBtn.disabled) setPlaying(!anim.playing); }
+    if (e.key.toLowerCase() === 'f'){ fitView(); requestDraw(); }
+    if (e.key.toLowerCase() === 'r'){ anim.t = 0; setPlaying(false); requestDraw(); }
+  });
+
+  themeToggle.addEventListener('change', ()=>{
+    document.body.setAttribute('data-theme', themeToggle.checked ? 'light' : 'dark');
+    invalidateCache(); requestDraw();
+  });
+
+  // ---- Segment inspect (nearest segment to mouse)
+  canvas.addEventListener('mousemove', (e)=>{
+    if (!hasData || isPanning) { tooltip.style.display='none'; return; }
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const world = screenToMM(mx, my);
+
+    const maxDistMM = 5 / zoom; // within 5 px
+    let best = null, bestD = Infinity, idx = -1;
+    for (let i=0;i<segments.length;i++){
+      const s = segments[i];
+      // quick cull by bbox expanded
+      const minX = Math.min(s.x1, s.x2)-maxDistMM, maxX = Math.max(s.x1, s.x2)+maxDistMM;
+      const minY = Math.min(s.y1, s.y2)-maxDistMM, maxY = Math.max(s.y1, s.y2)+maxDistMM;
+      if (world.x < minX || world.x > maxX || world.y < minY || world.y > maxY) continue;
+
+      const d = pointSegDist(world.x, world.y, s.x1, s.y1, s.x2, s.y2);
+      if (d < bestD){ bestD = d; best = s; idx = i; }
+    }
+    if (best && bestD <= maxDistMM){
+      tooltip.style.display = 'block';
+      tooltip.style.left = (mx + 12) + 'px';
+      tooltip.style.top = (my) + 'px';
+      tooltip.innerHTML = `#${idx}
+        <br>G${best.rapid?0:1}  L=${best.len.toFixed(2)} mm
+        <br>(${best.x1.toFixed(3)}, ${best.y1.toFixed(3)}, ${best.z1.toFixed(3)}) → (${best.x2.toFixed(3)}, ${best.y2.toFixed(3)}, ${best.z2.toFixed(3)})`;
+      requestDraw();
+      // highlight
+      ctx.save();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      const [hx1,hy1] = mmToScreen(best.x1, best.y1);
+      const [hx2,hy2] = mmToScreen(best.x2, best.y2);
+      ctx.beginPath(); ctx.moveTo(hx1,hy1); ctx.lineTo(hx2,hy2); ctx.stroke();
+      ctx.restore();
+    } else {
+      tooltip.style.display = 'none';
+      requestDraw();
+    }
+  });
+  canvas.addEventListener('mouseleave', ()=>{ tooltip.style.display='none'; requestDraw(); });
+
+  function pointSegDist(px,py, x1,y1,x2,y2){
+    const vx = x2 - x1, vy = y2 - y1;
+    const wx = px - x1, wy = py - y1;
+    const c1 = vx*wx + vy*wy;
+    if (c1 <= 0) return Math.hypot(px - x1, py - y1);
+    const c2 = vx*vx + vy*vy;
+    if (c2 <= c1) return Math.hypot(px - x2, py - y2);
+    const t = c1 / c2;
+    const projx = x1 + t*vx, projy = y1 + t*vy;
+    return Math.hypot(px - projx, py - projy);
+  }
+
+  // ---- Z legend
+  function updateZLegend(){
+    if (!hasData) { zLegendEl.style.opacity = 0.4; return; }
+    zLegendEl.style.opacity = 1;
+    zLegendEl.style.background = `linear-gradient(90deg, ${zToColor(bbox.minZ)}, ${zToColor(bbox.maxZ)})`;
+  }
+
+  // ---- 3D (beta)
+  function build3D(){
+    if (!hasData) return;
+    if (!three.renderer){
+      three.scene = new THREE.Scene();
+      three.scene.background = null;
+
+      const rect = canvas.getBoundingClientRect();
+      three.camera = new THREE.PerspectiveCamera(60, rect.width/rect.height, 0.1, 10000);
+      three.camera.position.set(0, 0, 200);
+
+      three.renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, antialias: true, alpha:true });
+      three.renderer.setPixelRatio(Math.max(1, window.devicePixelRatio||1));
+      three.renderer.setSize(rect.width, rect.height, false);
+
+      three.controls = new THREE.OrbitControls(three.camera, threeCanvas);
+      three.controls.enableDamping = true;
+      three.controls.dampingFactor = 0.08;
+
+      // Lights
+      const a = new THREE.AmbientLight(0xffffff, 0.8);
+      three.scene.add(a);
+      const d = new THREE.DirectionalLight(0xffffff, 0.6);
+      d.position.set(1,1,2);
+      three.scene.add(d);
+
+      // Axes helper
+      const axes = new THREE.AxesHelper(50);
+      three.scene.add(axes);
+    }
+
+    // build geometry
+    if (three.lines){ three.scene.remove(three.lines); three.lines.geometry.dispose(); three.lines.material.dispose(); three.lines=null; }
+
+    const positions = [];
+    const colors = [];
+    const minZ = bbox.minZ, maxZ = bbox.maxZ;
+    const colorFromZ = (z)=>{
+      const t = (z - minZ) / ((maxZ - minZ) || 1);
+      const hue = 200 + 100 * Math.max(0, Math.min(1, t));
+      const c = new THREE.Color(`hsl(${hue} 80% 60%)`);
+      return c;
+    };
+
+    for (const s of segments){
+      positions.push(s.x1, s.y1, s.z1);
+      positions.push(s.x2, s.y2, s.z2);
+      const c = s.rapid ? new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--rapid').trim())
+                        : colorFromZ(s.z2);
+      colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(positions), 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(colors), 3));
+
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, linewidth: 1 });
+
+    three.lines = new THREE.LineSegments(geom, mat);
+    three.scene.add(three.lines);
+
+    // center camera
+    const centerX = (bbox.minX + bbox.maxX)/2;
+    const centerY = (bbox.minY + bbox.maxY)/2;
+    const span = Math.max(bbox.maxX - bbox.minX, bbox.maxY - bbox.minY);
+    three.camera.position.set(centerX, centerY, span*1.5 || 200);
+    three.controls.target.set(centerX, centerY, (bbox.minZ + bbox.maxZ)/2);
+    three.controls.update();
+
+    three.ready = true;
+  }
+
+  function render3D(){
+    if (!three.ready) return;
+    three.controls.update();
+    three.renderer.render(three.scene, three.camera);
+  }
+
+  tab2d.addEventListener('click', ()=>{
+    tab2d.classList.add('active'); tab3d.classList.remove('active');
+    threeWrap.classList.add('hide'); canvas.classList.remove('hide');
+    requestDraw();
+  });
+  tab3d.addEventListener('click', ()=>{
+    tab3d.classList.add('active'); tab2d.classList.remove('active');
+    canvas.classList.add('hide'); threeWrap.classList.remove('hide');
+    build3D();
+    requestDraw();
+  });
+
+  // ---- Boot
+  function boot(){
+    resize();
+    requestAnimationFrame(tick);
+  }
+  boot();
+})();
+</script>
+</body>
+</html>
